@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets
+.env
+
+# Local data (keep folders, not contents)
+data/index/*
+!data/index/.gitkeep
+*.sqlite
+*.db
+
+# Generated reports
+evaluation/reports/*
+!evaluation/reports/.gitkeep
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
