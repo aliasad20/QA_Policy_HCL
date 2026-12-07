@@ -1,0 +1,165 @@
+Code of Conduct
+Document Reference: CMP-POL-001
+Version: 1.0
+Effective Date: 2022-06-01
+Status: Approved
+Owner: Compliance
+Classification: Public
+Notice: Synthetic sample document for the policy Q&A exercise. Not a real company policy.
+
+DOCUMENT CONTROL
+
+Version History
+Version | Date | Summary of changes
+1.0 | 1 June 2022 | Initial release.
+
+Approval
+Approved by | Date
+Board of Directors | 18 May 2022
+
+This document is owned by the Compliance and is reviewed as described in its final section.
+    Printed copies are uncontrolled; always check the policy portal for the current version.
+
+CONTENTS
+
+1. Purpose
+2. Scope
+3. Our Values
+4. Making Good Decisions
+5. Respect at Work
+6. Health and Safety
+7. Gifts and Hospitality
+8. Conflicts of Interest
+9. Anti-Bribery and Corruption
+10. Fair Competition
+11. Protecting Company Assets and Information
+12. Data Privacy
+13. Human Rights
+14. Environment
+15. Political Activity
+16. Social Media and Public Statements
+17. Speaking Up
+18. Responsibilities of Managers
+19. Breaches of the Code
+20. Review
+
+1. Purpose
+1.1 This code describes the standards of behaviour expected of everyone at the Company.
+1.2 It cannot cover every situation; when in doubt, employees should ask their manager or
+    the Compliance team.
+
+2. Scope
+2.1 The code applies to all employees, contractors and members of the board.
+2.2 Suppliers are expected to follow equivalent standards, as set out in the supplier code.
+
+3. Our Values
+3.1 We act with integrity and are honest in everything we say and do.
+3.2 We treat colleagues, customers and partners with respect.
+3.3 We take responsibility for our decisions and speak up when something is wrong.
+3.4 We protect the trust that customers place in us by keeping their information safe.
+
+4. Making Good Decisions
+4.1 Before acting, employees should ask whether the action is legal, whether it follows
+    Company policy and whether they would be comfortable if it were reported publicly.
+4.2 If the answer to any of these questions is no or unclear, the employee should stop and
+    ask for advice.
+4.3 Being asked to do something by a manager does not make an unethical action acceptable.
+
+5. Respect at Work
+5.1 Everyone must be treated with dignity and respect.
+5.2 Harassment, bullying and discrimination of any kind are not tolerated.
+5.3 Complaints about behaviour at work are handled in confidence by Human Resources.
+
+6. Health and Safety
+6.1 Everyone must follow the safety rules for their workplace and report hazards and
+    injuries promptly.
+6.2 Working under the influence of alcohol or drugs is not permitted.
+
+7. Gifts and Hospitality
+7.1 Employees must not accept gifts with a value exceeding USD 50 from suppliers or
+    customers.
+7.2 All gifts above USD 20 must be recorded in the gifts register.
+7.3 Cash or cash equivalents, such as vouchers, must never be accepted.
+7.4 Hospitality may be accepted when it is reasonable, infrequent and has a clear business
+    purpose.
+7.5 Gifts or hospitality must not be offered or accepted during a tender or a contract
+    negotiation.
+
+8. Conflicts of Interest
+8.1 Conflicts of interest must be disclosed to the Compliance team within 10 business days
+    of becoming aware of them.
+8.2 A conflict of interest exists when personal interests could influence, or appear to
+    influence, decisions made for the Company.
+8.3 Employees must not take part in decisions about suppliers in which they or their family
+    have a financial interest.
+8.4 Outside employment or board positions must be approved by the line manager and the
+    Compliance team.
+
+9. Anti-Bribery and Corruption
+9.1 The Company prohibits bribery in all forms, whether made directly or through third
+    parties.
+9.2 Facilitation payments are not permitted, even where they are customary.
+9.3 Payments of any kind to public officials require prior approval from the Compliance
+    team.
+9.4 Agents and intermediaries acting for the Company must be checked before they are
+    appointed.
+
+10. Fair Competition
+10.1 Employees must not agree prices, divide markets or share commercially sensitive
+    information with competitors.
+10.2 Contacts with competitors at industry events must be limited to topics that do not
+    affect competition.
+
+11. Protecting Company Assets and Information
+11.1 Company assets must be used for legitimate business purposes and protected from loss,
+    damage and theft.
+11.2 Confidential information must be handled in line with the Information Security Policy.
+11.3 Employees must not use inside information to trade shares or pass it to others.
+
+12. Data Privacy
+12.1 Personal data about customers and colleagues must be collected only for a clear purpose
+    and used only for that purpose.
+12.2 Personal data must not be kept longer than necessary or shared with people who do not
+    need it.
+12.3 Questions about personal data should be sent to the data protection officer.
+
+13. Human Rights
+13.1 The Company does not tolerate forced labour, child labour or human trafficking in its
+    operations or supply chain.
+13.2 Suppliers are assessed for human rights risks before they are appointed.
+
+14. Environment
+14.1 Employees should reduce waste, energy use and unnecessary travel in their work.
+14.2 Environmental incidents, such as spills, must be reported to the facilities team
+    immediately.
+
+15. Political Activity
+15.1 Employees may take part in political activities in their own time and in a personal
+    capacity.
+15.2 Company funds and resources must not be used to support political parties or
+    candidates.
+
+16. Social Media and Public Statements
+16.1 Only authorised spokespeople may speak to the media on behalf of the Company.
+16.2 Employees must not share confidential information on social media.
+16.3 Personal opinions posted online must not appear to be the views of the Company.
+
+17. Speaking Up
+17.1 Concerns can be raised anonymously through the ethics hotline.
+17.2 Retaliation against anyone who raises a concern in good faith is prohibited.
+17.3 All reports are reviewed by the Compliance team, and the person reporting receives an
+    acknowledgement where contact details are available.
+
+18. Responsibilities of Managers
+18.1 Managers must lead by example and make sure their team understands this code.
+18.2 Managers must listen to concerns raised by their team and pass them to the Compliance
+    team when required.
+
+19. Breaches of the Code
+19.1 Breaches of this code may result in disciplinary action, up to and including dismissal.
+19.2 Managers who ignore breaches by members of their team may also face disciplinary
+    action.
+
+20. Review
+20.1 The Compliance team reviews this code every three years.
+20.2 Questions about the code should be sent to the Compliance team.
