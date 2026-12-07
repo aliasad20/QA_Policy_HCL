@@ -1,78 +1,72 @@
-"""LLM client. The LLM only writes text; every decision about access, versions and grounding
-is made by deterministic code around it.
+"""Local LLM client (Ollama).
 
-Providers:
-  ollama      local model through the Ollama REST API (policy text never leaves the machine)
-  extractive  no LLM: callers fall back to quoting the best supporting sentence
+The assistant works without any LLM: when Ollama is not reachable the pipeline uses the
+extractive composer, which answers with verbatim policy sentences. Policy text is only
+ever sent to the configured local endpoint.
 """
 from __future__ import annotations
 
-import json
-import threading
+import logging
+from typing import Protocol
 
-import httpx
+import requests
 
 from src.core.config import Settings
 
-
-class LLMError(RuntimeError):
-    """The LLM was unreachable or returned something unusable. Callers fall back, never guess."""
+log = logging.getLogger(__name__)
 
 
-class OllamaLLM:
-    def __init__(self, url: str, model: str, timeout_s: float = 120.0):
-        self.url = url.rstrip("/")
+class LLMClient(Protocol):
+    name: str
+
+    def generate(self, system: str, prompt: str, json_mode: bool = True) -> str: ...
+
+
+class OllamaClient:
+    def __init__(self, base_url: str, model: str, timeout_s: int = 120):
+        self.base_url = base_url.rstrip("/")
         self.model = model
+        self.timeout_s = timeout_s
         self.name = f"ollama:{model}"
-        self._client = httpx.Client(timeout=timeout_s)
-        self._lock = threading.Lock()  # one generation at a time on a single local GPU
 
-    def generate_json(self, system: str, user: str) -> dict:
-        """Chat completion constrained to a JSON object. Deterministic settings for reproducibility."""
+    def is_available(self) -> bool:
+        """True when the Ollama server answers and the configured model has been pulled."""
+        try:
+            response = requests.get(f"{self.base_url}/api/tags", timeout=2)
+            response.raise_for_status()
+            names = {m.get("name", "") for m in response.json().get("models", [])}
+        except Exception:
+            return False
+        return self.model in names or f"{self.model}:latest" in names
+
+    def generate(self, system: str, prompt: str, json_mode: bool = True) -> str:
         payload = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
             "stream": False,
-            "format": "json",
-            "keep_alive": "30m",
-            "options": {"temperature": 0, "seed": 7, "num_ctx": 4096},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            # temperature 0 and a fixed seed keep answers reproducible for reviewers
+            "options": {"temperature": 0, "seed": 42, "num_ctx": 8192},
         }
-        try:
-            with self._lock:
-                resp = self._client.post(f"{self.url}/api/chat", json=payload)
-        except httpx.HTTPError as exc:
-            raise LLMError(f"Ollama unreachable at {self.url}: {exc.__class__.__name__}") from exc
-        if resp.status_code != 200:
-            raise LLMError(f"Ollama returned HTTP {resp.status_code}: {resp.text[:200]}")
-
-        content = resp.json().get("message", {}).get("content", "")
-        try:
-            data = json.loads(content)
-        except json.JSONDecodeError as exc:
-            raise LLMError("LLM output was not valid JSON") from exc
-        if not isinstance(data, dict):
-            raise LLMError("LLM output was JSON but not an object")
-        return data
-
-    def health(self) -> tuple[bool, str]:
-        """Is the server up and the model pulled?"""
-        try:
-            resp = self._client.get(f"{self.url}/api/tags", timeout=5)
-            resp.raise_for_status()
-        except httpx.HTTPError as exc:
-            return False, f"Ollama unreachable at {self.url} ({exc.__class__.__name__})"
-        names = {m.get("name") for m in resp.json().get("models", [])}
-        if self.model not in names:
-            return False, f"Model {self.model!r} not pulled; run: ollama pull {self.model}"
-        return True, f"{self.model} available"
+        if json_mode:
+            payload["format"] = "json"
+        response = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=self.timeout_s)
+        response.raise_for_status()
+        return response.json().get("message", {}).get("content", "")
 
 
-def build_llm(settings: Settings) -> OllamaLLM | None:
-    if settings.llm_provider == "extractive":
+def get_llm(settings: Settings) -> LLMClient | None:
+    """Return a ready LLM client, or None when the extractive composer should be used."""
+    provider = settings.llm_provider.lower()
+    if provider in ("none", "extractive", "off"):
         return None
-    if settings.llm_provider == "ollama":
-        return OllamaLLM(settings.ollama_url, settings.ollama_model, settings.llm_timeout_s)
-    raise ValueError(f"Unknown llm_provider {settings.llm_provider!r}; expected 'ollama' or 'extractive'")
+    client = OllamaClient(settings.ollama_base_url, settings.ollama_model, settings.llm_timeout_s)
+    if client.is_available():
+        return client
+    if provider == "ollama":
+        raise RuntimeError(
+            f"LLM_PROVIDER=ollama but model '{settings.ollama_model}' is not available at "
+            f"{settings.ollama_base_url}. Start Ollama and run: ollama pull {settings.ollama_model}"
+        )
+    log.warning("Ollama model %s not reachable at %s; using the extractive composer.",
+                settings.ollama_model, settings.ollama_base_url)
+    return None

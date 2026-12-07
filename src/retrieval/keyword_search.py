@@ -1,72 +1,75 @@
-"""BM25 keyword search (FR-02). Finds exact terms that embeddings blur: "section 4.2",
-"FIN-POL-004", "USD 0.40".
+"""BM25 keyword search.
 
-The index is built per set of visibility levels from SQL that already applies the access filter,
-so restricted text never enters a caller's keyword index. Indexes are cached and rebuilt only when
-the registry revision changes.
+Exact terms matter in policy text ("per diem", "Section 4.2", "NCT-FIN-POL-002"), and
+embeddings alone can miss them. The BM25 index is built only from the chunks the caller
+is authorised to see and is cached per (index version, visibility set), so restricted
+text never enters the search structure, or its term statistics, for another role.
 """
 from __future__ import annotations
 
 import threading
-from collections import Counter, OrderedDict
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
 from rank_bm25 import BM25Okapi
 
-from src.core.text import content_tokens
-from src.ingestion.chunker import contextualize
+from src.core.text import GENERIC_TERMS, GENERIC_WEIGHT, bm25_idf, content_terms
+from src.ingestion.chunker import embedding_text
+from src.retrieval.access_filter import AccessScope
+from src.schemas.document import Chunk
 from src.storage.registry import Registry
 
 
 @dataclass
-class _Index:
-    bm25: BM25Okapi | None
-    ids: list[str]
-    doc_freq: Counter
-    size: int
-
-
 class KeywordIndex:
-    def __init__(self, registry: Registry, cache_size: int = 16):
-        self.registry = registry
-        self._cache: OrderedDict[tuple, _Index] = OrderedDict()
-        self._cache_size = cache_size
-        self._lock = threading.Lock()
+    chunks: list[Chunk]
+    term_sets: list[set[str]]
+    doc_freq: dict[str, int]
+    bm25: BM25Okapi | None
 
-    def _index(self, levels: Iterable[str], doc_ids: Iterable[str] | None) -> _Index:
-        levels = tuple(sorted(set(levels)))
-        doc_key = tuple(sorted(set(doc_ids))) if doc_ids is not None else None
-        key = (self.registry.revision(), levels, doc_key)
-        with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                return self._cache[key]
-        chunks = self.registry.chunks_visible_to(levels, doc_key)
-        docs = self.registry.get_documents(c.doc_id for c in chunks)
-        corpus = [content_tokens(contextualize(docs[c.doc_id].title, c.section_title, c.text)) for c in chunks]
-        doc_freq: Counter = Counter()
-        for tokens in corpus:
-            doc_freq.update(set(tokens))
-        index = _Index(BM25Okapi(corpus) if corpus else None, [c.chunk_id for c in chunks], doc_freq, len(corpus))
-        with self._lock:
-            self._cache[key] = index
-            while len(self._cache) > self._cache_size:
-                self._cache.popitem(last=False)
-        return index
+    def idf(self, term: str) -> float:
+        """Smoothed IDF over the authorised chunks; terms that never occur get the highest weight."""
+        return bm25_idf(len(self.chunks), self.doc_freq.get(term, 0))
 
-    def search(self, query: str, levels: Iterable[str], k: int,
-               doc_ids: Iterable[str] | None = None) -> list[tuple[str, float]]:
-        index = self._index(levels, doc_ids)
-        terms = content_tokens(query)
-        if index.bm25 is None or not terms:
+    def weight(self, term: str) -> float:
+        """Weight of a question term in coverage checks: IDF, discounted for answer-type words."""
+        return self.idf(term) * (GENERIC_WEIGHT if term in GENERIC_TERMS else 1.0)
+
+    def search(self, question: str, k: int) -> list[tuple[str, float]]:
+        terms = content_terms(question)
+        if self.bm25 is None or not terms:
             return []
-        scores = index.bm25.get_scores(terms)
-        order = np.argsort(-scores)[:k]
-        return [(index.ids[i], float(scores[i])) for i in order if scores[i] > 0]
+        scores = self.bm25.get_scores(terms)
+        order = np.argsort(scores)[::-1][:k]
+        return [(self.chunks[i].chunk_id, float(scores[i])) for i in order if scores[i] > 0]
 
-    def term_stats(self, levels: Iterable[str]) -> tuple[Counter, int]:
-        """Document frequency of every term among the chunks a caller may see (for IDF weights)."""
-        index = self._index(levels, None)
-        return index.doc_freq, index.size
+
+_CACHE: dict[tuple[str, str, frozenset[str]], KeywordIndex] = {}
+_LOCK = threading.Lock()
+
+
+def get_keyword_index(registry: Registry, scope: AccessScope) -> KeywordIndex:
+    key = (str(registry.path), registry.index_version, scope.visibilities)
+    with _LOCK:
+        cached = _CACHE.get(key)
+        if cached is not None:
+            return cached
+    chunks = registry.chunks_for_documents(scope.doc_ids)
+    tokenised = [content_terms(embedding_text(scope.documents[c.doc_id].title, scope.documents[c.doc_id].version, c))
+                 for c in chunks]
+    doc_freq: dict[str, int] = {}
+    for terms in tokenised:
+        for term in set(terms):
+            doc_freq[term] = doc_freq.get(term, 0) + 1
+    index = KeywordIndex(chunks=chunks, term_sets=[set(t) for t in tokenised], doc_freq=doc_freq,
+                         bm25=BM25Okapi(tokenised) if tokenised else None)
+    with _LOCK:
+        stale = [k for k in _CACHE if k[0] == key[0] and k[1] != key[1]]
+        for k in stale:
+            _CACHE.pop(k, None)
+        _CACHE[key] = index
+    return index
+
+
+def keyword_search(question: str, index: KeywordIndex, k: int) -> list[tuple[str, float]]:
+    return index.search(question, k)

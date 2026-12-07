@@ -1,16 +1,14 @@
-"""Semantic search: embed the question with the same model used for the chunks, then ask the
-vector index for the nearest chunks among those the caller may see."""
+"""Semantic search over the vector index, restricted to authorised documents."""
 from __future__ import annotations
 
-from collections.abc import Iterable
-
 from src.ingestion.embedder import Embedder
-from src.storage.vector_store import VectorHit, VectorStore
+from src.retrieval.access_filter import AccessScope
+from src.storage.vector_store import VectorStore
 
 
-def vector_search(store: VectorStore, embedder: Embedder, query: str, levels: Iterable[str], k: int,
-                  doc_ids: Iterable[str] | None = None) -> list[VectorHit]:
-    levels = list(levels)
-    if not levels or not query.strip():
+def vector_search(question: str, scope: AccessScope, store: VectorStore, embedder: Embedder, k: int) -> list[tuple[str, float]]:
+    """Return [(chunk_id, cosine similarity)], best first."""
+    if not scope.documents:
         return []
-    return store.query(embedder.embed([query])[0], k, levels, doc_ids)
+    query_vector = embedder.embed([question])[0]
+    return store.query(query_vector, k, scope.doc_ids)

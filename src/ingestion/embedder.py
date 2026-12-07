@@ -1,103 +1,84 @@
-"""Embedding models. The same instance embeds chunks at ingestion and questions at query time,
-so both live in the same vector space.
+"""Embedding models.
+
+Default: sentence-transformers `all-MiniLM-L6-v2` (384 dimensions), run locally.
+Fallback: a deterministic hashing embedder that needs no model download, so the
+prototype, the tests and the evaluation run fully offline. The hashing embedder is
+lexical (it does not understand synonyms); hybrid retrieval with BM25 compensates, but
+semantic quality is better with MiniLM. The index records which embedder built it and
+refuses to be queried with a different one.
 """
 from __future__ import annotations
 
-import hashlib
-import threading
+import logging
+import math
+import zlib
 from typing import Protocol, Sequence
 
 import numpy as np
 
 from src.core.config import Settings
-from src.core.text import content_tokens
+from src.core.text import content_terms
+
+log = logging.getLogger(__name__)
 
 
 class Embedder(Protocol):
     name: str
-    dim: int
+    is_semantic: bool
 
-    def embed(self, texts: Sequence[str]) -> np.ndarray:
-        """Return an (n, dim) float32 array of L2-normalised vectors."""
+    def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+
+class HashingEmbedder:
+    """Signed feature hashing of stemmed unigrams and bigrams, sub-linear TF, L2-normalised."""
+
+    is_semantic = False
+
+    def __init__(self, dim: int = 768):
+        self.dim = dim
+        self.name = f"hashing-{dim}"
+
+    def _vector(self, text: str) -> np.ndarray:
+        terms = content_terms(text)
+        features = terms + [f"{a}_{b}" for a, b in zip(terms, terms[1:])]
+        counts: dict[str, int] = {}
+        for feature in features:
+            counts[feature] = counts.get(feature, 0) + 1
+        vector = np.zeros(self.dim, dtype=np.float32)
+        for feature, count in counts.items():
+            digest = zlib.crc32(feature.encode("utf-8"))
+            sign = 1.0 if (digest >> 31) & 1 == 0 else -1.0
+            weight = (1.0 + math.log(count)) * (0.6 if "_" in feature else 1.0)
+            vector[digest % self.dim] += sign * weight
+        norm = float(np.linalg.norm(vector))
+        return vector / norm if norm else vector
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._vector(t).tolist() for t in texts]
 
 
 class SentenceTransformerEmbedder:
-    """all-MiniLM-L6-v2 by default: 384 dimensions, max 256 word pieces per input."""
+    is_semantic = True
 
     def __init__(self, model_name: str):
+        from sentence_transformers import SentenceTransformer  # imported lazily: heavy dependency
+
+        self._model = SentenceTransformer(model_name)
         self.name = model_name
-        self._model = None
-        self._lock = threading.Lock()
 
-    def _load(self):
-        if self._model is None:
-            with self._lock:
-                if self._model is None:
-                    from sentence_transformers import SentenceTransformer
-
-                    self._model = SentenceTransformer(self.name)
-        return self._model
-
-    @property
-    def dim(self) -> int:
-        return int(self._load().get_sentence_embedding_dimension())
-
-    @property
-    def max_seq_length(self) -> int:
-        return int(self._load().max_seq_length)
-
-    def embed(self, texts: Sequence[str]) -> np.ndarray:
-        if not texts:
-            return np.zeros((0, self.dim), dtype=np.float32)
-        vectors = self._load().encode(
-            list(texts),
-            batch_size=32,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-        )
-        return vectors.astype(np.float32)
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        vectors = self._model.encode(list(texts), normalize_embeddings=True, show_progress_bar=False)
+        return [v.tolist() for v in vectors]
 
 
-class HashEmbedder:
-    """Offline bag-of-words embedder (feature hashing). For unit tests only: no download,
-    deterministic, lexical. It is not used for the evaluation or the demo."""
-
-    def __init__(self, dim: int = 384):
-        self.dim = dim
-        self.name = f"hash-{dim}"
-
-    def _bucket(self, feature: str) -> tuple[int, float]:
-        digest = hashlib.blake2b(feature.encode(), digest_size=8).digest()
-        value = int.from_bytes(digest, "little")
-        return value % self.dim, 1.0 if (value >> 63) & 1 else -1.0
-
-    def embed(self, texts: Sequence[str]) -> np.ndarray:
-        out = np.zeros((len(texts), self.dim), dtype=np.float32)
-        for row, text in enumerate(texts):
-            toks = content_tokens(text)
-            for feature in toks + [f"{a}_{b}" for a, b in zip(toks, toks[1:])]:
-                idx, sign = self._bucket(feature)
-                out[row, idx] += sign
-            norm = np.linalg.norm(out[row])
-            if norm > 0:
-                out[row] /= norm
-        return out
-
-
-_CACHE: dict[tuple[str, str], Embedder] = {}
-_CACHE_LOCK = threading.Lock()
-
-
-def build_embedder(settings: Settings) -> Embedder:
-    """One instance per model per process, so the API, scripts and tests share loaded weights."""
-    key = (settings.embedding_backend, settings.embedding_model)
-    with _CACHE_LOCK:
-        if key not in _CACHE:
-            if settings.embedding_backend == "sentence-transformers":
-                _CACHE[key] = SentenceTransformerEmbedder(settings.embedding_model)
-            elif settings.embedding_backend == "hash":
-                _CACHE[key] = HashEmbedder()
-            else:
-                raise ValueError(f"Unknown embedding_backend {settings.embedding_backend!r}")
-        return _CACHE[key]
+def get_embedder(settings: Settings) -> Embedder:
+    provider = settings.embedding_provider.lower()
+    if provider == "hashing":
+        return HashingEmbedder()
+    try:
+        return SentenceTransformerEmbedder(settings.embedding_model)
+    except Exception as exc:  # missing package, or the model cannot be downloaded
+        if provider in ("sentence-transformers", "sentence_transformers", "st"):
+            raise RuntimeError(f"Could not load embedding model '{settings.embedding_model}': {exc}") from exc
+        log.warning("Could not load %s (%s); using the offline hashing embedder.", settings.embedding_model, exc)
+        return HashingEmbedder()

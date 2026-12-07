@@ -1,145 +1,141 @@
-"""Load PDF, DOCX and TXT files into page-tagged text (FR-01).
+"""Load PDF, DOCX and plain-text / Markdown policy files (FR-01).
 
-Validation happens here, before anything is stored: extension, size, file signature and the
-presence of extractable text.
+Every loader returns "logical lines": one clause, heading or paragraph per line, with
+hard line wraps removed. Page numbers are kept for PDFs so citations can point at a page.
 """
 from __future__ import annotations
 
-import io
+import hashlib
 import re
-import zipfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-SUPPORTED = {".pdf": "pdf", ".docx": "docx", ".txt": "txt"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+
+# A line that starts a new clause / list item / heading and must not be glued to the previous line.
+_NEW_ITEM = re.compile(
+    r"^\s*(?:#{1,6}\s|\d{1,2}(?:\.\d{1,2}){1,2}\.?\s+\S|\d{1,2}[.)]\s+[A-Z]|\(?[a-z]\)\s|[a-z]\.\s|[ivx]{1,4}\.\s|[-*•]\s|"
+    r"(?:Section|SECTION|Article|ARTICLE|Appendix|APPENDIX|Annex|ANNEX)\s+[A-Z0-9]|[A-Z][A-Za-z /&-]{1,32}:\s)"
+)
+_WRAP_MIN_CHARS = 60  # a line shorter than this is not the wrapped part of a paragraph
+_PAGE_FOOTER = re.compile(r"^(?:.{0,110}[|\-–]\s*)?Page\s+\d+(?:\s+of\s+\d+)?\s*$", re.IGNORECASE)
 
 
-class IngestionError(ValueError):
-    """The file cannot be ingested; the message is safe to show to the uploader."""
-
-
-@dataclass
-class Page:
-    number: int | None        # 1-based for PDFs (and TXT with form feeds); None when the format has no pages
-    text: str
+class UnsupportedDocument(ValueError):
+    pass
 
 
 @dataclass
 class LoadedDocument:
-    filename: str
-    fmt: str
-    pages: list[Page]
-    embedded_title: str | None = None
-    num_pages: int | None = None
-    header_text: str = ""     # raw first page, before header/footer removal: metadata is read from here
+    path: Path
+    file_type: str
+    pages: list[tuple[int | None, list[str]]] = field(default_factory=list)  # (page number, logical lines)
+    content_hash: str = ""
+
+    @property
+    def lines(self) -> list[tuple[int | None, str]]:
+        return [(page, line) for page, lines in self.pages for line in lines]
 
     @property
     def text(self) -> str:
-        return "\n".join(p.text for p in self.pages)
+        return "\n".join(line for _, line in self.lines)
 
 
-def load_document(data: bytes, filename: str, max_bytes: int = 20 * 1024 * 1024) -> LoadedDocument:
-    ext = Path(filename).suffix.lower()
-    if ext not in SUPPORTED:
-        raise IngestionError(f"Unsupported file type {ext or '(none)'}; upload PDF, DOCX or TXT.")
-    if not data:
-        raise IngestionError("The file is empty.")
-    if len(data) > max_bytes:
-        raise IngestionError(f"The file is larger than the {max_bytes // (1024 * 1024)} MB limit.")
-
-    fmt = SUPPORTED[ext]
-    loader = {"pdf": _load_pdf, "docx": _load_docx, "txt": _load_txt}[fmt]
-    doc = loader(data, filename)
-    if len(re.sub(r"\s", "", doc.text)) < 20:
-        raise IngestionError("No extractable text found. Scanned documents need OCR, which is not supported.")
-    return doc
+def file_hash(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-# --- PDF -------------------------------------------------------------------------------------
-
-def _load_pdf(data: bytes, filename: str) -> LoadedDocument:
-    import pymupdf
-
-    if not data.startswith(b"%PDF-"):
-        raise IngestionError("The file has a .pdf extension but is not a PDF.")
-    try:
-        pdf = pymupdf.open(stream=data, filetype="pdf")
-    except Exception as exc:  # malformed file
-        raise IngestionError("The PDF could not be opened.") from exc
-    with pdf:
-        if pdf.needs_pass:
-            raise IngestionError("The PDF is password-protected.")
-        pages = [Page(i + 1, page.get_text("text", sort=True)) for i, page in enumerate(pdf)]
-        title = (pdf.metadata or {}).get("title") or None
-    return LoadedDocument(filename, "pdf", strip_running_lines(pages), title, len(pages), pages[0].text)
+def merge_wrapped_lines(raw_lines: list[str]) -> list[str]:
+    """Join hard-wrapped lines of one paragraph; keep headings, clauses and 'Key: value' lines apart."""
+    merged: list[str] = []
+    previous_raw = ""
+    for raw in raw_lines:
+        line = raw.strip()
+        if not line:
+            previous_raw = ""
+            continue
+        if merged and previous_raw and len(previous_raw) >= _WRAP_MIN_CHARS and not _NEW_ITEM.match(line):
+            merged[-1] = f"{merged[-1]} {line}"
+        else:
+            merged.append(line)
+        previous_raw = line
+    return merged
 
 
-def _digits_masked(line: str) -> str:
-    return re.sub(r"\d+", "#", line.strip().lower())
+def _load_text(path: Path) -> list[tuple[int | None, list[str]]]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return [(None, merge_wrapped_lines(text.splitlines()))]
 
 
-def strip_running_lines(pages: list[Page], min_share: float = 0.6) -> list[Page]:
-    """Remove page headers and footers: lines that recur on most pages. Digits are masked so
-    'Page 3 of 9' and 'Page 4 of 9' count as the same line."""
-    if len(pages) < 3:
-        return pages
-    counts = Counter()
-    for page in pages:
-        counts.update({_digits_masked(line) for line in page.text.splitlines() if line.strip()})
-    running = {line for line, n in counts.items() if n >= min_share * len(pages)}
-    return [Page(p.number, "\n".join(line for line in p.text.splitlines()
-                                     if _digits_masked(line) not in running)) for p in pages]
-
-
-# --- DOCX ------------------------------------------------------------------------------------
-
-def _load_docx(data: bytes, filename: str) -> LoadedDocument:
+def _load_docx(path: Path) -> list[tuple[int | None, list[str]]]:
     import docx
     from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
-    if not data.startswith(b"PK"):
-        raise IngestionError("The file has a .docx extension but is not a Word document.")
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            if "word/document.xml" not in z.namelist():
-                raise IngestionError("The file is not a Word document.")
-        document = docx.Document(io.BytesIO(data))
-    except IngestionError:
-        raise
-    except Exception as exc:
-        raise IngestionError("The Word document could not be opened.") from exc
-
+    document = docx.Document(str(path))
     lines: list[str] = []
-    for block in document.iter_inner_content():      # paragraphs and tables in reading order
-        if isinstance(block, Table):
-            for row in block.rows:
-                cells = list(dict.fromkeys(c.text.strip() for c in row.cells))  # merged cells repeat
-                lines.append(" | ".join(cells))
-            lines.append("")
-        else:
-            lines.append(block.text.replace("\t", " "))
-    title = document.core_properties.title or None
-    # Word paginates at render time, so a DOCX has no fixed page numbers to cite.
-    text = "\n".join(lines)
-    return LoadedDocument(filename, "docx", [Page(None, text)], title, None, text)
+    for element in document.element.body.iterchildren():
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            paragraph = Paragraph(element, document)
+            text = " ".join(paragraph.text.split())
+            if not text:
+                continue
+            style = (paragraph.style.name or "") if paragraph.style is not None else ""
+            match = re.match(r"Heading (\d)", style)
+            if match:
+                text = f"{'#' * int(match.group(1))} {text}"
+            lines.append(text)
+        elif tag == "tbl":
+            for row in Table(element, document).rows:
+                cells = [" ".join(cell.text.split()) for cell in row.cells]
+                cells = [c for i, c in enumerate(cells) if c and (i == 0 or c != cells[i - 1])]  # merged cells repeat
+                if cells:
+                    lines.append(" | ".join(cells))
+    return [(None, lines)]
 
 
-# --- TXT -------------------------------------------------------------------------------------
+def _load_pdf(path: Path) -> list[tuple[int | None, list[str]]]:
+    import pymupdf
 
-def _load_txt(data: bytes, filename: str) -> LoadedDocument:
-    if b"\x00" in data[:4096]:
-        raise IngestionError("The file has a .txt extension but contains binary data.")
-    for encoding in ("utf-8-sig", "cp1252"):
-        try:
-            text = data.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
-    else:  # pragma: no cover - cp1252 decodes almost anything
-        raise IngestionError("The text file encoding is not supported.")
-    text = text.replace("\r\n", "\n")
-    if "\f" in text:                                  # form feeds mark pages in text exports
-        pages = [Page(i + 1, t) for i, t in enumerate(text.split("\f"))]
-        return LoadedDocument(filename, "txt", strip_running_lines(pages), None, len(pages), pages[0].text)
-    return LoadedDocument(filename, "txt", [Page(None, text)], None, None, text)
+    pages: list[tuple[int | None, list[str]]] = []
+    with pymupdf.open(str(path)) as pdf:
+        for number, page in enumerate(pdf, start=1):
+            blocks = [b for b in page.get_text("blocks") if b[6] == 0 and b[4].strip()]
+            blocks.sort(key=lambda b: (round(b[1], 1), round(b[0], 1)))
+            lines: list[str] = []
+            for block in blocks:
+                lines.extend(l for l in merge_wrapped_lines(block[4].splitlines()) if not _PAGE_FOOTER.match(l))
+            pages.append((number, lines))
+    return _strip_running_headers(pages)
+
+
+def _strip_running_headers(pages: list[tuple[int | None, list[str]]]) -> list[tuple[int | None, list[str]]]:
+    """Drop short lines that repeat on every page (running headers / footers such as 'Page 2 of 5')."""
+    if len(pages) < 2:
+        return pages
+
+    def key(line: str) -> str:
+        return re.sub(r"\d+", "#", line.strip().lower())
+
+    counts = Counter(k for _, lines in pages for k in {key(l) for l in lines if len(l) <= 140})
+    repeated = {k for k, n in counts.items() if n == len(pages)}
+    return [(number, [l for l in lines if key(l) not in repeated]) for number, lines in pages]
+
+
+def load_document(path: str | Path) -> LoadedDocument:
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise UnsupportedDocument(f"Unsupported file type '{suffix}'. Supported: {sorted(SUPPORTED_EXTENSIONS)}")
+    if suffix == ".pdf":
+        pages = _load_pdf(path)
+    elif suffix == ".docx":
+        pages = _load_docx(path)
+    else:
+        pages = _load_text(path)
+    document = LoadedDocument(path=path, file_type=suffix.lstrip("."), pages=pages, content_hash=file_hash(path))
+    if not document.text.strip():
+        raise UnsupportedDocument(f"No extractable text in {path.name} (scanned PDFs need OCR, which is out of scope)")
+    return document

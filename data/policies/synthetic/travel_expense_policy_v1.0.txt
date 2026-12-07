@@ -1,0 +1,42 @@
+NOVACREST TECHNOLOGIES (FICTIONAL COMPANY)
+Title: Travel and Expense Policy
+Document ID: NCT-FIN-POL-002
+Version: 1.0
+Effective Date: 1 April 2024
+Status: Approved
+Policy Owner: Finance Controller
+Classification: Internal
+Notice: Synthetic document created for a hackathon exercise. Novacrest Technologies is
+fictional and this text does not describe any real organisation.
+
+1. Purpose
+1.1 This policy sets out how employees of Novacrest Technologies plan business travel and
+claim the related expenses.
+
+2. Scope
+2.1 This policy applies to all full-time and part-time employees travelling on company
+business.
+2.2 Contractors are covered only where their contract refers to this policy.
+
+3. Travel Booking and Approval
+3.1 All business travel must be approved by the employee's line manager before booking.
+3.2 Domestic flights must be booked in economy class at least 7 days before departure.
+3.3 International travel requires additional approval from the department head.
+
+4. Expense Claims
+4.1 Claims must be submitted within 30 days of trip completion.
+4.2 Claims must be submitted on the paper expense form and signed by the line manager.
+4.3 Original receipts are required for every expense above INR 1,000.
+
+5. Per Diem and Allowances
+5.1 The domestic per diem for meals and incidentals is INR 1,500 per day.
+5.2 The international per diem is USD 60 per day.
+
+6. Accommodation
+6.1 Hotel accommodation is reimbursed up to INR 5,000 per night for domestic travel.
+
+7. Non-Reimbursable Expenses
+7.1 Personal entertainment, minibar charges and traffic fines are not reimbursable.
+
+8. Policy Owner and Review
+8.1 This policy is owned by the Finance Controller and is reviewed every two years.

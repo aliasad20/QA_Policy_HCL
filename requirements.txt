@@ -1,28 +1,35 @@
-# API
-fastapi>=0.115
-uvicorn>=0.30
+# Policy Document Q&A and Compliance Evidence Assistant
+# Python 3.10 or newer.
+#
+# The prototype, tests and evaluation were run with: fastapi 0.162.5, uvicorn 0.54.0, streamlit 1.65.0,
+# chromadb 1.5.9, langgraph 1.2.25, rank-bm25 0.2.2, pymupdf 1.28.2, python-docx 1.2.0, pydantic 2.14.4,
+# requests 2.34.2, numpy 2.2.6, pandas 2.3.3, snowballstemmer 3.2.1, python-multipart 0.0.32,
+# pytest 9.2.0, httpx 0.29.0 (Python 3.10, Linux arm64).
+
+# API and UI
+fastapi>=0.110
+uvicorn[standard]>=0.29
 python-multipart>=0.0.9
-pydantic>=2.7
-python-dotenv>=1.0
-httpx>=0.27
+pydantic>=2.6
+streamlit>=1.50
+pandas>=2.0
+requests>=2.31
 
-# Ingestion (FR-01)
-pymupdf>=1.24
-python-docx>=1.1
-
-# Indexing / retrieval (FR-02)
-chromadb>=0.5
-sentence-transformers>=3.0
+# Workflow, retrieval and storage
+langgraph>=0.2
+chromadb>=1.0
 rank-bm25>=0.2.2
+numpy>=1.26
 snowballstemmer>=2.2
 
-# Q&A pipeline (FR-03..FR-06)
-langgraph>=0.2
+# Document parsing
+pymupdf>=1.24.3
+python-docx>=1.1
 
-# UI
-streamlit>=1.38
-requests>=2.31
-pandas>=2.2
+# Semantic embeddings (all-MiniLM-L6-v2). Optional: without it the app falls back to the
+# offline hashing embedder. Installing it pulls in PyTorch (large download).
+sentence-transformers>=3.0
 
 # Tests
 pytest>=8.0
+httpx>=0.27

@@ -1,159 +1,223 @@
-"""Extract title, version, effective date, approval status, classification and reference (FR-01).
+"""Metadata extraction (FR-01): title, version, effective date, status, owner, supersession.
 
-Rule: a value is taken from what the uploader typed or from what the document states. Anything
-else is stored as "unknown" with a warning. Nothing is inferred by an LLM or guessed from the
-filename (except the title, which falls back to the filename with a warning).
+Rules:
+* values are read from the document itself where it states them;
+* governance fields supplied by the admin at upload (or in the manifest) take precedence,
+  and a disagreement with the document is recorded as a warning;
+* anything that cannot be found is stored as 'unknown'. Nothing is guessed, and no LLM is
+  involved, so a version or effective date can never be invented.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from src.core.access_control import UNCLASSIFIED, VISIBILITY_LABELS, normalise_visibility
 from src.ingestion.loader import LoadedDocument
+from src.schemas.document import STATUS_APPROVED, STATUS_DRAFT, STATUS_SUPERSEDED, UNKNOWN, DocumentMetadata
 
-UNKNOWN = "unknown"
-VISIBILITY_LEVELS = ("public", "internal", "restricted", "confidential")
+HEADER_LINES = 45
 
-_FIELD = r"^\s*{label}\s*[:\-]\s*(?P<value>.+?)\s*$"
+_KEY = r"^\W{0,3}(?:%s)\s*[:\-–]\s*(.+?)\s*$"
 _PATTERNS = {
-    "title": re.compile(_FIELD.format(label=r"(?:document\s+)?title"), re.I | re.M),
-    "version": re.compile(_FIELD.format(label=r"version(?:\s*(?:no\.?|number))?"), re.I | re.M),
-    "effective": re.compile(_FIELD.format(label=r"effective(?:\s+(?:date|from))?"), re.I | re.M),
-    "status": re.compile(_FIELD.format(label=r"(?:approval\s+|document\s+)?status"), re.I | re.M),
-    "classification": re.compile(_FIELD.format(label=r"classification"), re.I | re.M),
-    "reference": re.compile(_FIELD.format(label=r"(?:document\s+)?ref(?:erence)?(?:\s*(?:no\.?|number))?"),
-                            re.I | re.M),
+    "title": re.compile(_KEY % r"Title|Document Title|Policy Title|Policy Name|Document Name|name", re.IGNORECASE),
+    "version": re.compile(r"^\W{0,3}(?:Version|Ver|Revision|Rev)\.?\s*(?:No\.?|Number)?\s*[:\-–]?\s*v?(\d+(?:\.\d+){0,2})\b", re.IGNORECASE),
+    "effective_date": re.compile(_KEY % r"Effective Date|Effective From|Date Effective|Effective", re.IGNORECASE),
+    "status": re.compile(_KEY % r"Status|Approval Status|Document Status", re.IGNORECASE),
+    "supersedes": re.compile(_KEY % r"Supersedes|Replaces", re.IGNORECASE),
+    "owner": re.compile(_KEY % r"Policy Owner|Document Owner|Owner", re.IGNORECASE),
+    "reference_code": re.compile(_KEY % r"Document ID|Doc ID|Policy ID|Document No\.?|Reference", re.IGNORECASE),
+    "classification": re.compile(_KEY % r"Classification|Visibility|Confidentiality", re.IGNORECASE),
 }
-_VERSION_VALUE = re.compile(r"^v?(\d+(?:\.\d+){0,3})$", re.I)
-_APPROVED = {"approved", "final", "published", "active", "in force", "issued"}
-_DRAFT = {"draft", "under review", "for consultation", "proposed", "pending approval", "in review"}
 
-
-@dataclass
-class DocumentMetadata:
-    title: str
-    family: str
-    version: str
-    effective_date: str
-    approval: str
-    classification: str
-    reference: str
-
-
-def _first(name: str, text: str) -> str | None:
-    match = _PATTERNS[name].search(text)
-    return match.group("value").strip() if match else None
+_STATUS_WORDS = {
+    STATUS_APPROVED: ("approved", "active", "in force", "published", "final"),
+    STATUS_DRAFT: ("draft", "proposed", "under review", "pending approval", "for consultation"),
+    STATUS_SUPERSEDED: ("superseded", "retired", "withdrawn", "obsolete", "archived", "replaced"),
+}
+_DATE_FORMATS = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y", "%d-%b-%Y", "%d-%B-%Y")
+_NOT_A_TITLE = re.compile(
+    r"^(?:\d{1,2}[.)]\s|[-*•]\s|(?:document id|doc id|policy id|reference|version|ver|revision|effective|status|supersedes|"
+    r"replaces|policy owner|document owner|owner|classification|visibility|confidentiality|notice|acronym|satisfies|"
+    r"date|author|prepared by|approved by|majorrevisions|comment|tsc)\b[^:]{0,20}:)", re.IGNORECASE)
+_VERSION_IN_NAME = re.compile(r"(?:^|[\s_\-(])v(?:ersion)?[\s_\-]?(\d+(?:[._]\d+){0,2})(?=$|[\s_\-).])", re.IGNORECASE)
 
 
 def parse_date(raw: str) -> tuple[str, str | None]:
-    """Return (ISO date or 'unknown', warning). Numeric dates where day and month could be
-    swapped (01/03/2024) are refused rather than guessed."""
-    value = raw.strip().rstrip(".")
-    for fmt in ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%d-%b-%Y"):
+    """Return (ISO date or 'unknown', warning). Ambiguous numeric dates are not guessed."""
+    text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", raw.strip().rstrip(".")).strip()
+    for fmt in _DATE_FORMATS:
         try:
-            return datetime.strptime(value, fmt).date().isoformat(), None
+            return datetime.strptime(text, fmt).date().isoformat(), None
         except ValueError:
-            pass
-    m = re.fullmatch(r"(\d{1,2})[/.](\d{1,2})[/.](\d{4})", value)
-    if m:
-        a, b, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        try:
-            if a > 12 >= b:
-                return datetime(year, b, a).date().isoformat(), None
-            if b > 12 >= a:
-                return datetime(year, a, b).date().isoformat(), None
-        except ValueError:
-            pass
-        if a <= 12 and b <= 12 and a != b:
-            return UNKNOWN, f"Effective date '{raw}' is ambiguous (day/month order); stored as unknown."
-    return UNKNOWN, f"Effective date '{raw}' could not be parsed; stored as unknown."
+            continue
+    match = re.fullmatch(r"(\d{1,2})[/.](\d{1,2})[/.](\d{4})", text)
+    if match:
+        first, second, year = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if first > 12 >= second:
+            return f"{year:04d}-{second:02d}-{first:02d}", None
+        if second > 12 >= first:
+            return f"{year:04d}-{first:02d}-{second:02d}", None
+        return UNKNOWN, f"Effective date '{raw.strip()}' is ambiguous (day/month order); stored as unknown"
+    return UNKNOWN, f"Effective date '{raw.strip()}' could not be parsed; stored as unknown"
 
 
-def normalize_family(title: str) -> str:
-    """Documents with the same family are versions of one policy: 'Travel Policy v2 (Draft)' and
-    'Travel Policy' both become 'travel policy'."""
-    text = title.lower()
-    text = re.sub(r"\(.*?\)", " ", text)
-    text = re.sub(r"\b(?:v|version)\s*\d+(?:\.\d+)*\b", " ", text)
-    text = re.sub(r"\b(?:draft|final|approved)\b", " ", text)
-    text = re.sub(r"[^a-z0-9]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip() or UNKNOWN
+def parse_status(raw: str) -> str:
+    text = raw.strip().lower()
+    for status, words in _STATUS_WORDS.items():
+        if any(text.startswith(w) or f" {w}" in f" {text}" for w in words):
+            return status
+    return UNKNOWN
 
 
-def _plausible_title(line: str) -> bool:
-    words = line.split()
-    return 1 <= len(words) <= 12 and not line.endswith((".", ":")) and ":" not in line and "|" not in line
+def normalise_version(raw: str) -> str:
+    return raw.strip().lstrip("vV").replace("_", ".")
 
 
-def extract_metadata(doc: LoadedDocument, overrides: dict | None = None) -> tuple[DocumentMetadata, list[str]]:
-    """`overrides` are values the uploader entered explicitly; they win over the document text."""
-    overrides = {k: v.strip() for k, v in (overrides or {}).items() if isinstance(v, str) and v.strip()}
+def version_key(version: str) -> tuple[int, ...] | None:
+    """'2' and '2.0' compare equal; returns None for unknown / non-numeric versions."""
+    if not version or version == UNKNOWN or not re.fullmatch(r"\d+(?:\.\d+)*", version):
+        return None
+    parts = [int(p) for p in version.split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def _clean_title(title: str) -> str:
+    title = _VERSION_IN_NAME.sub(" ", title)
+    return " ".join(title.replace("*", "").replace("#", "").split())
+
+
+def extract_metadata(loaded: LoadedDocument, admin: dict | None = None, ingested_by: str = "") -> DocumentMetadata:
+    """Build registry metadata from the document header plus admin-supplied governance fields."""
+    admin = {k: v for k, v in (admin or {}).items() if v not in (None, "")}
+    header = [line for _, line in loaded.lines[:HEADER_LINES]]
+    found: dict[str, str] = {}
+    for line in header:
+        for name, pattern in _PATTERNS.items():
+            if name not in found:
+                match = pattern.match(line)
+                if match:
+                    found[name] = match.group(1).strip()
+
+    provenance: dict[str, str] = {}
     warnings: list[str] = []
-    # Metadata lives on the cover / first page; read it before header/footer removal.
-    head = "\n".join((doc.header_text or doc.pages[0].text).splitlines()[:60])
 
-    # Title
-    title = overrides.get("title") or _first("title", head)
-    if not title and doc.embedded_title and not re.search(r"\.(docx?|pdf|txt)$|^untitled", doc.embedded_title, re.I):
-        title = doc.embedded_title.strip()
-    if not title:
-        title = next((ln.strip() for ln in head.splitlines() if ln.strip() and _plausible_title(ln.strip())), None)
-    if not title:
-        title = Path(doc.filename).stem.replace("_", " ").strip().title()
-        warnings.append("No title found in the document; the filename was used.")
+    def pick(name: str, document_value: str | None, default: str = UNKNOWN) -> str:
+        admin_value = admin.get(name)
+        if admin_value is not None:
+            if document_value and str(document_value).lower() != str(admin_value).lower():
+                warnings.append(f"{name}: admin value '{admin_value}' differs from the document's '{document_value}'; admin value used")
+            provenance[name] = "admin"
+            return str(admin_value)
+        if document_value:
+            provenance[name] = "document"
+            return document_value
+        provenance[name] = "unknown"
+        return default
 
-    # Version
-    version = overrides.get("version")
-    if not version:
-        raw = _first("version", head)
-        match = _VERSION_VALUE.match(raw) if raw else None
-        version = match.group(1) if match else None
-        if raw and not match:
-            warnings.append(f"Version '{raw}' is not a version number; stored as unknown.")
-    if version:
-        version = version.lstrip("vV")
-    else:
-        version = UNKNOWN
-        warnings.append("Version not stated in the document; stored as unknown.")
+    # title: explicit key, else a plausible first line, else the file name
+    doc_title = found.get("title")
+    title_source = "document"
+    if not doc_title:
+        plain = [l.lstrip("# ").strip() for l in header if l.strip() and not l.strip().startswith("---")]
+        plain = [l for l in plain if l and len(l) <= 90 and not l.endswith(".") and not _NOT_A_TITLE.match(l)]
+        # prefer a normally-cased line: an all-caps first line is usually the organisation banner
+        first = next((l for l in plain[:4] if not l.isupper()), plain[0] if plain else "")
+        if first:
+            doc_title, title_source = (first.title() if first.isupper() else first), "document (first line)"
+        else:
+            doc_title, title_source = loaded.path.stem.replace("_", " ").replace("-", " ").title(), "filename"
+    title = _clean_title(admin.get("title") or doc_title)
+    provenance["title"] = "admin" if admin.get("title") else title_source
 
-    # Effective date
-    raw_date = overrides.get("effective_date") or _first("effective", head)
+    # version: document header, else the title line, else the file name
+    doc_version = found.get("version")
+    version_source = "document"
+    if not doc_version:
+        for candidate, source in ((doc_title, "document (title)"), (loaded.path.stem, "filename")):
+            match = _VERSION_IN_NAME.search(candidate)
+            if match:
+                doc_version, version_source = match.group(1), source
+                break
+    version = normalise_version(pick("version", doc_version))
+    if provenance["version"] == "document":
+        provenance["version"] = version_source
+
+    effective_date = UNKNOWN
+    raw_date = admin.get("effective_date") or found.get("effective_date")
     if raw_date:
-        effective_date, problem = parse_date(raw_date)
-        if problem:
-            warnings.append(problem)
+        effective_date, date_warning = parse_date(str(raw_date))
+        if date_warning:
+            warnings.append(date_warning)
+    provenance["effective_date"] = ("admin" if admin.get("effective_date") else "document") if effective_date != UNKNOWN else "unknown"
+
+    status = pick("status", parse_status(found["status"]) if "status" in found else None)
+    if status not in (STATUS_APPROVED, STATUS_DRAFT, STATUS_SUPERSEDED):
+        status = UNKNOWN
+
+    owner = pick("owner", found.get("owner"))
+    supersedes = pick("supersedes", found.get("supersedes"), default="")
+    reference_code = found.get("reference_code", "")
+
+    # visibility: admin label wins; else the document's classification line; else fail closed
+    document_visibility = normalise_visibility(found.get("classification"))
+    admin_visibility = admin.get("visibility")
+    if admin_visibility is not None:
+        visibility = normalise_visibility(str(admin_visibility))
+        if visibility is None:
+            raise ValueError(f"Unknown visibility label '{admin_visibility}'. Use one of {VISIBILITY_LABELS}")
+        provenance["visibility"] = "admin"
+        if document_visibility and document_visibility != visibility:
+            warnings.append(f"visibility: admin label '{visibility}' differs from the document's classification "
+                            f"'{found.get('classification')}'; admin label used")
+    elif document_visibility:
+        visibility, provenance["visibility"] = document_visibility, "document"
     else:
-        effective_date = UNKNOWN
-        warnings.append("Effective date not stated in the document; stored as unknown.")
+        visibility, provenance["visibility"] = UNCLASSIFIED, "unknown"
+        warnings.append("No visibility label supplied or recognised; document is restricted to policy admins until classified")
 
-    # Approval status
-    raw_status = (overrides.get("approval") or _first("status", head) or "").lower()
-    if raw_status in _APPROVED:
-        approval = "approved"
-    elif raw_status in _DRAFT:
-        approval = "draft"
+    family_id = slugify(str(admin.get("family_id") or title))
+    provenance["family_id"] = "admin" if admin.get("family_id") else "derived from title"
+    if version != UNKNOWN:
+        doc_id = f"{family_id}-v{version}"
     else:
-        approval = UNKNOWN
-        warnings.append(f"Approval status '{raw_status}' not recognised; stored as unknown." if raw_status
-                        else "Approval status not stated in the document; stored as unknown.")
+        doc_id = f"{family_id}-unversioned-{loaded.content_hash[:8]}"
 
-    raw_class = (_first("classification", head) or "").lower()
-    classification = raw_class if raw_class in VISIBILITY_LEVELS else UNKNOWN
-    reference = overrides.get("reference") or _first("reference", head) or UNKNOWN
-    family = normalize_family(overrides.get("family") or title)
+    if version == UNKNOWN:
+        warnings.append("Version not stated in the document or by the admin")
+    if effective_date == UNKNOWN and not any("Effective date" in w for w in warnings):
+        warnings.append("Effective date not stated in the document or by the admin")
+    if status == UNKNOWN:
+        warnings.append("Approval status not stated in the document or by the admin")
 
-    return DocumentMetadata(title, family, version, effective_date, approval, classification, reference), warnings
-
-
-def check_visibility(visibility: str, classification: str) -> None:
-    """An upload may be made *more* restrictive than the document's own label, never less."""
-    from src.ingestion.loader import IngestionError
-
-    if visibility not in VISIBILITY_LEVELS:
-        raise IngestionError(f"Visibility must be one of {', '.join(VISIBILITY_LEVELS)}.")
-    if classification in VISIBILITY_LEVELS and \
-            VISIBILITY_LEVELS.index(visibility) < VISIBILITY_LEVELS.index(classification):
-        raise IngestionError(f"The document is labelled '{classification}' but the upload visibility is "
-                             f"'{visibility}'. Visibility cannot be lower than the document's classification.")
+    return DocumentMetadata(
+        doc_id=doc_id,
+        family_id=family_id,
+        title=title,
+        version=version,
+        effective_date=effective_date,
+        status=status,
+        visibility=visibility,
+        supersedes=supersedes,
+        owner=owner,
+        reference_code=reference_code,
+        doc_type=str(admin.get("doc_type", "policy")),
+        source=str(admin.get("source", "uploaded")),
+        issuer=str(admin.get("issuer", UNKNOWN)),
+        license=str(admin.get("license", "")),
+        source_url=str(admin.get("source_url", "")),
+        source_file=loaded.path.name,
+        file_type=loaded.file_type,
+        content_hash=loaded.content_hash,
+        provenance=provenance,
+        warnings=warnings,
+        ingested_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+        ingested_by=ingested_by,
+    )

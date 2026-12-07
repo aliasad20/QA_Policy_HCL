@@ -1,0 +1,46 @@
+NOVACREST TECHNOLOGIES (FICTIONAL COMPANY)
+Title: Expense Claims Standard Operating Procedure
+Document ID: NCT-FIN-SOP-011
+Version: 1.3
+Effective Date: 2026-10-01
+Status: Approved
+Policy Owner: Finance Operations Manager
+Classification: Internal
+Notice: Synthetic document created for a hackathon exercise. Novacrest Technologies is
+fictional and this text does not describe any real organisation.
+
+1. Purpose
+1.1 This procedure explains the steps for claiming business expenses under the Travel and
+Expense Policy.
+
+2. Submitting a Claim
+2.1 Log in to the Expense Portal and create one expense report for each trip.
+2.2 Attach a scanned receipt for every expense above INR 500.
+2.3 Submit the expense report within 15 days of trip completion.
+
+3. Manager Review
+3.1 The line manager must approve or return the expense report within 5 business days.
+3.2 A returned expense report must be corrected and resubmitted within 5 business days.
+
+4. Finance Processing
+4.1 Finance Operations checks approved expense reports and pays reimbursements within 10
+business days of manager approval.
+4.2 Reimbursements are paid to the employee's salary bank account.
+
+5. Foreign Currency
+5.1 Expenses in a foreign currency are converted at the exchange rate shown on the corporate
+card statement.
+5.2 Where cash was used, the exchange rate published by the Finance team for the first day
+of the trip applies.
+
+6. Late and Rejected Claims
+6.1 Late claims are routed to the Finance Controller for a decision.
+6.2 A rejected claim may be queried with Finance Operations within 10 business days of the
+rejection notice.
+
+7. Records
+7.1 Expense reports and receipts are retained for 8 years.
+
+8. Procedure Owner and Review
+8.1 This procedure is owned by the Finance Operations Manager and is reviewed every 12
+months.
